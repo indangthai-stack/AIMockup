@@ -1,0 +1,5 @@
+{
+  "name": "AI Mockup Studio",
+  "description": "Edit and generate Polo and T-Shirt mockups using Gemini 2.5 Flash Image. Change colors, trims, and model appearances with text prompts.",
+  "requestFramePermissions": []
+}
