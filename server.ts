@@ -1,13 +1,72 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
+
+// Get API key: prefer user-provided key from request header, fallback to server env
+function getApiKey(req: express.Request): string | undefined {
+  const headerKey = req.headers["x-gemini-api-key"];
+  if (typeof headerKey === "string" && headerKey.trim().length > 10) {
+    return headerKey.trim();
+  }
+  return process.env.GEMINI_API_KEY;
+}
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
   app.use(express.json({ limit: "50mb" }));
+
+  // API Route: Check API Key health & image-generation quota
+  app.post("/api/check-key", async (req, res) => {
+    const apiKey = getApiKey(req);
+    if (!apiKey) {
+      return res.json({ ok: false, status: "no_key", message: "Chưa có API Key." });
+    }
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    // Step 1: Verify key validity with a tiny text call
+    try {
+      await ai.models.generateContent({
+        model: "gemini-2.5-flash-lite",
+        contents: "hi",
+      });
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      if (msg.includes("API_KEY_INVALID") || msg.includes("API key not valid")) {
+        return res.json({ ok: false, status: "invalid_key", message: "API Key không hợp lệ. Vui lòng kiểm tra lại key (bắt đầu bằng AIza...)." });
+      }
+      if (msg.includes("429") || msg.toUpperCase().includes("RESOURCE_EXHAUSTED")) {
+        return res.json({ ok: false, status: "text_quota_exhausted", message: "Key hợp lệ nhưng đã hết quota (kể cả model text). Có thể key này đang bị dùng nhiều nơi, hoặc tài khoản bị giới hạn." });
+      }
+      return res.json({ ok: false, status: "error", message: `Lỗi khi kiểm tra key: ${msg.substring(0, 300)}` });
+    }
+
+    // Step 2: Verify image-generation quota with a minimal image call
+    try {
+      await ai.models.generateContent({
+        model: "gemini-2.5-flash-image",
+        contents: "A tiny red dot on white background",
+      });
+      return res.json({ ok: true, status: "ok", message: "Key hoạt động tốt! Có quyền tạo ảnh với gemini-2.5-flash-image. ✅" });
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      if (msg.includes("429") || msg.toUpperCase().includes("RESOURCE_EXHAUSTED")) {
+        return res.json({
+          ok: false,
+          status: "image_quota_zero",
+          message: "Key HỢP LỆ nhưng KHÔNG có quota tạo ảnh (model gemini-2.5-flash-image). Gói miễn phí thường có quota tạo ảnh = 0 hoặc rất thấp. Cách khắc phục: (1) Bật Billing (liên kết thẻ) cho project Google Cloud gắn với key tại console.cloud.google.com — vẫn có hạn mức miễn phí hàng tháng; hoặc (2) Thử tạo key mới từ tài khoản Google khác.",
+        });
+      }
+      if (msg.includes("404") || msg.toUpperCase().includes("NOT_FOUND")) {
+        return res.json({ ok: false, status: "model_unavailable", message: "Key hợp lệ nhưng model tạo ảnh gemini-2.5-flash-image không khả dụng ở khu vực/tài khoản của bạn." });
+      }
+      return res.json({ ok: false, status: "image_error", message: `Key hợp lệ (text OK) nhưng lỗi khi thử tạo ảnh: ${msg.substring(0, 300)}` });
+    }
+  });
 
   // API Route for Image Generation
   app.post("/api/generate", async (req, res) => {
@@ -18,18 +77,12 @@ async function startServer() {
         return res.status(400).json({ error: "Prompt is required" });
       }
 
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(400).json({ error: "GEMINI_API_KEY is not configured on the server. Please add your API key in the App Settings." });
+      const apiKey = getApiKey(req);
+      if (!apiKey) {
+        return res.status(401).json({ error: "Chưa có Gemini API Key. Vui lòng bấm nút Cài đặt API Key (biểu tượng chìa khóa góc trên bên phải) và dán API key của bạn vào (lấy miễn phí tại aistudio.google.com/apikey)." });
       }
 
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          }
-        }
-      });
+      const ai = new GoogleGenAI({ apiKey });
 
       console.log(`Generating image with prompt: ${prompt.substring(0, 50)}...`);
 
@@ -99,23 +152,17 @@ async function startServer() {
         return res.status(400).json({ error: "Image data and mimeType are required" });
       }
 
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(400).json({ error: "GEMINI_API_KEY is not configured on the server. Please add your API key in the App Settings." });
+      const apiKey = getApiKey(req);
+      if (!apiKey) {
+        return res.status(401).json({ error: "Chưa có Gemini API Key. Vui lòng bấm nút Cài đặt API Key (biểu tượng chìa khóa góc trên bên phải) và dán API key của bạn vào (lấy miễn phí tại aistudio.google.com/apikey)." });
       }
 
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          }
-        }
-      });
+      const ai = new GoogleGenAI({ apiKey });
 
       console.log(`Vectorizing logo with prompt: ${promptSVG || "Default vectorize prompt"}`);
 
       const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
+        model: 'gemini-2.5-flash',
         contents: [
           {
             inlineData: {
@@ -158,7 +205,7 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
