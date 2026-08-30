@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { GoogleGenAI } from '@google/genai';
-import { Upload, Wand2, Image as ImageIcon, Download, Loader2, X, RefreshCw, Plus, Save, FolderOpen, Trash2, SlidersHorizontal, Sparkles, Check } from 'lucide-react';
+import { Upload, Wand2, Image as ImageIcon, Download, Loader2, X, RefreshCw, Plus, Save, FolderOpen, Trash2, SlidersHorizontal, Sparkles, Check, KeyRound } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Rnd } from 'react-rnd';
 import * as htmlToImage from 'html-to-image';
@@ -113,6 +113,106 @@ export default function App() {
   const [traceFillColor, setTraceFillColor] = useState('#ffffff');
   const [isGeneratingVectorAI, setIsGeneratingVectorAI] = useState(false);
   const [promptSVG, setPromptSVG] = useState("Vẽ lại logo này dạng SVG vector màu bóng mịn mượt dán lên áo thun có độ phẳng đẹp");
+
+  // Sanitize API key: strip whitespace, zero-width/invisible chars and anything not valid
+  // in an HTTP header. Google API keys only contain A-Z a-z 0-9 _ -
+  const sanitizeApiKey = (raw: string): string => (raw || '').replace(/[^A-Za-z0-9_-]/g, '');
+
+  // Google phases out older model generations for new accounts ("gemini-2.5-* is no
+  // longer available to new users"), so try newest first and fall back gracefully.
+  const IMAGE_MODEL_CANDIDATES = ['gemini-3.5-flash-image', 'gemini-3-pro-image-preview', 'gemini-3.5-flash-image-preview', 'gemini-2.5-flash-image', 'gemini-2.5-flash-image-preview'];
+  const TEXT_MODEL_CANDIDATES = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+
+  const isModelUnavailableError = (msg: string): boolean => {
+    const m = (msg || '').toLowerCase();
+    return m.includes('not_found') || m.includes('404') || m.includes('no longer available') || m.includes('is not found') || m.includes('not supported');
+  };
+
+  const generateWithModelFallback = async (ai: any, candidates: string[], request: any): Promise<any> => {
+    let lastError: any = null;
+    for (const model of candidates) {
+      try {
+        return await ai.models.generateContent({ model, ...request });
+      } catch (e: any) {
+        lastError = e;
+        if (isModelUnavailableError(e?.message || String(e))) {
+          console.warn(`Model ${model} không khả dụng, thử model kế tiếp...`);
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw lastError || new Error('Không có model nào khả dụng cho API key này.');
+  };
+
+  // Gemini API Key management (stored locally in the browser)
+  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => {
+    try { return sanitizeApiKey(localStorage.getItem('gemini_api_key') || ''); } catch { return ''; }
+  });
+  const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [isCheckingKey, setIsCheckingKey] = useState(false);
+  const [keyCheckResult, setKeyCheckResult] = useState<{ ok: boolean; status: string; message: string } | null>(null);
+
+  const checkApiKey = async () => {
+    const rawKey = apiKeyInput.trim() || geminiApiKey;
+    const key = sanitizeApiKey(rawKey);
+    if (!key) {
+      alert('Vui lòng dán API Key vào ô trước khi kiểm tra.');
+      return;
+    }
+    if (key !== rawKey.trim()) {
+      // Key contained invisible/invalid characters (common when copy-pasting) - auto-clean
+      setApiKeyInput(key);
+    }
+    if (!key.startsWith('AIza')) {
+      setKeyCheckResult({ ok: false, status: 'format_error', message: `Key không đúng định dạng. API Key của Google luôn bắt đầu bằng "AIza" (key hiện tại bắt đầu bằng "${key.substring(0, 6)}..."). Hãy kiểm tra lại bạn đã copy đúng key từ aistudio.google.com/apikey chưa.` });
+      return;
+    }
+    setIsCheckingKey(true);
+    setKeyCheckResult(null);
+    try {
+      const res = await fetch('/api/check-key', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gemini-api-key': key,
+        },
+      });
+      const data = await res.json();
+      setKeyCheckResult(data);
+    } catch (e: any) {
+      setKeyCheckResult({ ok: false, status: 'network_error', message: `Lỗi kết nối server: ${e?.message || e}` });
+    } finally {
+      setIsCheckingKey(false);
+    }
+  };
+
+  const saveApiKey = () => {
+    const key = sanitizeApiKey(apiKeyInput);
+    if (!key) {
+      alert('Vui lòng dán API Key hợp lệ (bắt đầu bằng "AIza...").');
+      return;
+    }
+    if (!key.startsWith('AIza')) {
+      alert('Key không đúng định dạng. API Key của Google luôn bắt đầu bằng "AIza". Hãy kiểm tra lại bạn đã copy đúng key từ aistudio.google.com/apikey chưa.');
+      return;
+    }
+    setApiKeyInput(key);
+    try { localStorage.setItem('gemini_api_key', key); } catch {}
+    setGeminiApiKey(key);
+    setKeyCheckResult(null);
+    setShowApiKeyModal(false);
+    showFeedback('Đã lưu API Key thành công! Bây giờ bạn có thể tạo ảnh. 🔑✅');
+  };
+
+  const clearApiKey = () => {
+    try { localStorage.removeItem('gemini_api_key'); } catch {}
+    setGeminiApiKey('');
+    setApiKeyInput('');
+    setKeyCheckResult(null);
+    showFeedback('Đã xóa API Key khỏi trình duyệt.');
+  };
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -261,6 +361,7 @@ export default function App() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            ...(geminiApiKey ? { 'x-gemini-api-key': geminiApiKey } : {}),
           },
           body: JSON.stringify({
             image: {
@@ -280,13 +381,16 @@ export default function App() {
         svgText = data.svgText || '';
       } catch (serverError: any) {
         console.warn("Lỗi server-side vectorize, tự động chuyển sang chế độ Client-Side Fallback:", serverError);
+
+        if (!geminiApiKey) {
+          setShowApiKeyModal(true);
+          throw new Error('Chưa có Gemini API Key. Vui lòng nhập API Key để sử dụng tính năng AI (lấy miễn phí tại aistudio.google.com/apikey).');
+        }
+
+        // Use client-side direct SDK with the user's API key
+        const ai = new GoogleGenAI({ apiKey: geminiApiKey });
         
-        // Use client-side direct SDK with dummy key so AI Studio proxy intercepts it
-        const apiKey = "AIzaSyDummyKeyForStudioProxyFallBack";
-        const ai = new GoogleGenAI({ apiKey });
-        
-        const response = await ai.models.generateContent({
-          model: 'gemini-3.5-flash',
+        const response = await generateWithModelFallback(ai, TEXT_MODEL_CANDIDATES, {
           contents: [
             {
               inlineData: {
@@ -787,6 +891,7 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            ...(geminiApiKey ? { 'x-gemini-api-key': geminiApiKey } : {}),
           },
           body: JSON.stringify(bodyPayload),
         });
@@ -800,10 +905,14 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
         newImageUrl = data.imageUrl;
       } catch (serverError: any) {
         console.warn("Lỗi server-side generate, tự động chuyển sang chế độ Client-Side Fallback:", serverError);
-        
-        // Use client-side direct SDK with dummy key so AI Studio proxy intercepts it
-        const apiKey = "AIzaSyDummyKeyForStudioProxyFallBack";
-        const ai = new GoogleGenAI({ apiKey });
+
+        if (!geminiApiKey) {
+          setShowApiKeyModal(true);
+          throw new Error('Chưa có Gemini API Key. Vui lòng nhập API Key vào cửa sổ vừa hiện ra để tạo ảnh (lấy miễn phí tại aistudio.google.com/apikey).');
+        }
+
+        // Use client-side direct SDK with the user's API key
+        const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
         const parts: any[] = [{ text: promptText }];
         
@@ -827,8 +936,7 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
           });
         }
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash-image',
+        const response = await generateWithModelFallback(ai, IMAGE_MODEL_CANDIDATES, {
           contents: { parts },
           config: {
             imageConfig: {
@@ -853,10 +961,14 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
     } catch (error: any) {
       console.error('Generation error:', error);
       const errorMsg = error?.message || '';
-      if (errorMsg.includes('API Key') || errorMsg.includes('Settings') || errorMsg.includes('thanh toán') || errorMsg.includes('Billing')) {
+      if (errorMsg.includes('API key not valid') || errorMsg.includes('API_KEY_INVALID')) {
+          setShowApiKeyModal(true);
+          alert('API Key không hợp lệ. Vui lòng kiểm tra và nhập lại API Key.');
+      } else if (errorMsg.includes('API Key') || errorMsg.includes('Settings') || errorMsg.includes('thanh toán') || errorMsg.includes('Billing')) {
           alert(errorMsg);
       } else if (errorMsg.toLowerCase().includes('429') || errorMsg.toLowerCase().includes('quota') || errorMsg.toLowerCase().includes('resource_exhausted')) {
-          alert('Bạn đã hết lượt tạo ảnh (vượt quá giới hạn của Gemini API). Vui lòng trở lại vào ngày mai khi API reset quota.');
+          setShowApiKeyModal(true);
+          alert('Lỗi quota (429): Key của bạn KHÔNG có lượt tạo ảnh.\n\nLưu ý quan trọng: Gói MIỄN PHÍ của Google thường có quota tạo ảnh = 0 (dù chưa tạo ảnh nào cũng báo lỗi này). Model tạo ảnh chỉ mở cho project đã BẬT BILLING (liên kết thẻ) tại console.cloud.google.com.\n\nBạn có thể bấm nút "Kiểm tra Key" trong cửa sổ cài đặt để xem chẩn đoán chi tiết.');
       } else {
           alert(errorMsg || 'Đã có lỗi xảy ra trong quá trình tạo ảnh.');
       }
@@ -920,6 +1032,14 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
                 </h1>
                 <div className="flex items-center gap-2">
                     <button 
+                        onClick={() => { setApiKeyInput(geminiApiKey); setShowApiKeyModal(true); }}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors border ${geminiApiKey ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100 animate-pulse'}`}
+                        title={geminiApiKey ? 'API Key đã được cấu hình - Bấm để thay đổi' : 'Chưa có API Key - Bấm để nhập'}
+                    >
+                        <KeyRound className="w-4 h-4" />
+                        <span className="hidden sm:inline">{geminiApiKey ? 'API Key ✓' : 'Nhập API Key'}</span>
+                    </button>
+                    <button 
                         onClick={() => setShowSavedList(true)}
                         className="flex items-center gap-2 px-4 py-2 bg-white border border-zinc-200 rounded-lg text-sm font-medium hover:bg-zinc-50 transition-colors"
                         title="Mở thư viện thiết kế đã lưu"
@@ -949,6 +1069,87 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
                     )}
                 </div>
             </div>
+
+            {/* API Key Modal */}
+            <AnimatePresence>
+                {showApiKeyModal && (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+                        <motion.div 
+                            initial={{ opacity: 0, scale: 0.95 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.95 }}
+                            className="bg-white rounded-2xl shadow-xl w-full max-w-lg flex flex-col overflow-hidden"
+                        >
+                            <div className="p-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50/50">
+                                <h2 className="text-lg font-semibold flex items-center gap-2">
+                                    <KeyRound className="w-5 h-5 text-indigo-600" />
+                                    Cấu hình Gemini API Key
+                                </h2>
+                                <button onClick={() => setShowApiKeyModal(false)} className="p-2 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full transition-colors">
+                                    <X className="w-5 h-5" />
+                                </button>
+                            </div>
+                            <div className="p-6 space-y-4">
+                                <div className="text-sm text-zinc-600 space-y-2">
+                                    <p>Để tạo ảnh với Gemini AI, bạn cần API Key <b>miễn phí</b> từ Google AI Studio:</p>
+                                    <ol className="list-decimal list-inside space-y-1 text-zinc-500">
+                                        <li>Truy cập <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="text-indigo-600 font-medium hover:underline">aistudio.google.com/apikey</a></li>
+                                        <li>Đăng nhập Google → bấm <b>"Create API Key"</b></li>
+                                        <li>Copy key (bắt đầu bằng "AIza...") và dán vào ô dưới</li>
+                                    </ol>
+                                </div>
+                                <input
+                                    type="password"
+                                    value={apiKeyInput}
+                                    onChange={(e) => setApiKeyInput(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') saveApiKey(); }}
+                                    placeholder="Dán API Key vào đây (AIza...)"
+                                    className="w-full px-4 py-3 border border-zinc-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 font-mono"
+                                    autoFocus
+                                />
+                                <p className="text-xs text-zinc-400">🔒 API Key chỉ được lưu trong trình duyệt của bạn (localStorage), không gửi đi đâu khác ngoài Google Gemini API.</p>
+
+                                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800 leading-relaxed">
+                                    ⚠️ <b>Lưu ý về gói miễn phí:</b> Model tạo ảnh thường có quota = 0 với key miễn phí, dù bạn chưa tạo ảnh nào cũng báo "hết lượt". Để tạo ảnh cần <b>bật Billing</b> (liên kết thẻ) cho project tại <a href="https://console.cloud.google.com/billing" target="_blank" rel="noopener noreferrer" className="underline font-medium">console.cloud.google.com</a> — Google vẫn tặng hạn mức miễn phí hàng tháng. Bấm <b>"Kiểm tra Key"</b> bên dưới để chẩn đoán chính xác tình trạng key của bạn.
+                                </div>
+
+                                {keyCheckResult && (
+                                    <div className={`rounded-lg p-3 text-xs leading-relaxed border ${keyCheckResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
+                                        {keyCheckResult.ok ? '✅ ' : '❌ '}{keyCheckResult.message}
+                                    </div>
+                                )}
+
+                                <div className="flex items-center justify-between gap-2 pt-2 flex-wrap">
+                                    <div className="flex items-center gap-2">
+                                        {geminiApiKey && (
+                                            <button onClick={clearApiKey} className="px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors">
+                                                Xóa Key
+                                            </button>
+                                        )}
+                                        <button 
+                                            onClick={checkApiKey} 
+                                            disabled={isCheckingKey}
+                                            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-indigo-600 border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors disabled:opacity-50"
+                                        >
+                                            {isCheckingKey ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                                            {isCheckingKey ? 'Đang kiểm tra...' : 'Kiểm tra Key'}
+                                        </button>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <button onClick={() => setShowApiKeyModal(false)} className="px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 rounded-lg transition-colors">
+                                            Đóng
+                                        </button>
+                                        <button onClick={saveApiKey} className="flex items-center gap-2 px-5 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors">
+                                            <Check className="w-4 h-4" />
+                                            Lưu API Key
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </motion.div>
+                    </div>
+                )}
+            </AnimatePresence>
 
             {/* Saved Designs Modal */}
             <AnimatePresence>
