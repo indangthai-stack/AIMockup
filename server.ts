@@ -9,17 +9,21 @@ async function startServer() {
 
   app.use(express.json({ limit: "50mb" }));
 
+  app.get("/api/health", (req, res) => {
+    res.json({ status: "ok" });
+  });
+
   // API Route for Image Generation
   app.post("/api/generate", async (req, res) => {
     try {
       const { prompt, image, modelImage, aspectRatio } = req.body;
       
       if (!prompt) {
-        return res.status(400).json({ error: "Prompt is required" });
+        return res.status(400).json({ error: "Vui lòng nhập mô tả yêu cầu (prompt)." });
       }
 
       if (!process.env.GEMINI_API_KEY) {
-        return res.status(400).json({ error: "GEMINI_API_KEY is not configured on the server. Please add your API key in the App Settings." });
+        return res.status(500).json({ error: "Chưa cấu hình GEMINI_API_KEY trên server. Vui lòng thêm API key trong mục Cài đặt (Settings > Secrets)." });
       }
 
       const ai = new GoogleGenAI({
@@ -66,7 +70,7 @@ async function startServer() {
       });
 
       let foundImage = null;
-      for (const part of response.candidates[0].content.parts) {
+      for (const part of response.candidates?.[0]?.content?.parts || []) {
         if (part.inlineData) {
           foundImage = `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
           break;
@@ -76,31 +80,44 @@ async function startServer() {
       if (foundImage) {
         res.json({ imageUrl: foundImage });
       } else {
-        res.status(500).json({ error: "Failed to generate image. No image data received." });
+        res.status(500).json({ error: "Không nhận được dữ liệu ảnh từ mô hình AI." });
       }
 
     } catch (error: any) {
-      const errorStr = typeof error === 'string' ? error : (error?.message || JSON.stringify(error) || '');
-      console.warn("Backend image generation fallback initiated:", errorStr);
+      console.error("Error generating image:", error);
       
-      // Return a general error message so client-side fallback automatically takes over
-      res.status(400).json({ 
-        error: errorStr || "Internal server error" 
-      });
+      const errMsg = error?.message || "";
+      if (errMsg.includes("API key not valid") || error?.status === "INVALID_ARGUMENT") {
+        return res.status(400).json({ 
+          error: "API Key Gemini không hợp lệ. Vui lòng kiểm tra lại GEMINI_API_KEY trong Cài đặt (Settings > Secrets)." 
+        });
+      }
+
+      if (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("429") || errMsg.includes("quota") || errMsg.includes("limit: 0")) {
+        return res.status(429).json({
+          error: "Hạn mức tạo ảnh bằng Gemini (gemini-2.5-flash-image) đã hết hoặc dự án chưa bật thanh toán (Billing / Pay-as-you-go). Do chính sách của Google, tính năng sinh ảnh trực tiếp từ Gemini yêu cầu dự án Google AI Studio / GCP phải kích hoạt Billing (Pay-as-you-go). Vui lòng kiểm tra hoặc đổi API Key từ dự án có Billing."
+        });
+      }
+
+      // Try parsing JSON if error message contains JSON
+      try {
+        const parsed = JSON.parse(errMsg);
+        if (parsed?.error?.message) {
+          return res.status(500).json({ error: parsed.error.message });
+        }
+      } catch (_) {}
+
+      res.status(500).json({ error: errMsg || "Lỗi xử lý yêu cầu tạo ảnh trên server." });
     }
   });
 
-  // API Route for Logo Vectorization (SVG Generation)
+  // API Route for Vectorizing Logo / generating SVG
   app.post("/api/vectorize", async (req, res) => {
     try {
-      const { image, promptSVG } = req.body;
-
-      if (!image || !image.data || !image.mimeType) {
-        return res.status(400).json({ error: "Image data and mimeType are required" });
-      }
+      const { image, prompt } = req.body;
 
       if (!process.env.GEMINI_API_KEY) {
-        return res.status(400).json({ error: "GEMINI_API_KEY is not configured on the server. Please add your API key in the App Settings." });
+        return res.status(500).json({ error: "Chưa cấu hình GEMINI_API_KEY trên server. Vui lòng thêm API key trong mục Cài đặt (Settings > Secrets)." });
       }
 
       const ai = new GoogleGenAI({
@@ -112,23 +129,22 @@ async function startServer() {
         }
       });
 
-      console.log(`Vectorizing logo with prompt: ${promptSVG || "Default vectorize prompt"}`);
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: [
-          {
-            inlineData: {
-              data: image.data,
-              mimeType: image.mimeType,
-            },
+      const parts: any[] = [];
+      if (image && image.data && image.mimeType) {
+        parts.push({
+          inlineData: {
+            data: image.data,
+            mimeType: image.mimeType,
           },
-          {
-            text: `Bạn là một chuyên gia đồ họa số hóa, thiết kế và đồ lại vector (Pro Logo Vectorizer & Calligrapher & Artist).
+        });
+      }
+
+      parts.push({
+        text: `Bạn là một chuyên gia đồ họa số hóa, thiết kế và đồ lại vector (Pro Logo Vectorizer & Calligrapher & Artist).
 Hãy phân tích hình của logo hoặc nét bút vẽ/chữ viết thô khách hàng dán lên, trích xuất nét vẽ và chữ viết trong ảnh một cách thông minh nhất.
 Dựa trên hình ảnh thô hoặc chữ viết đó kết hợp với yêu cầu mô tả ý tưởng của nhà thiết kế, hãy phục dựng, cải tiến và thiết kế mới hoàn toàn thành một mã nguồn SVG vô cùng nghệ thuật, sắc nét, tối giản, cân đối và hoàn mỹ dán được ngay lên áo.
 
-Mô tả yêu cầu và ý tưởng thiết kế đặc thù từ nhà thiết kế: "${promptSVG || "Vẽ lại logo này dạng SVG vector màu bóng mịn mượt dán lên áo thun có độ phẳng đẹp"}"
+Mô tả yêu cầu và ý tưởng thiết kế đặc thù từ nhà thiết kế: "${prompt || 'Vẽ lại logo này dạng SVG vector màu bóng mịn mượt dán lên áo thun có độ phẳng đẹp'}"
 
 Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
 - KHÔNG bao gồm các thẻ hiển thị nền (background rect / circle) ngoài cùng làm bít màu nền áo. Nền gốc bắt buộc phải TRONG SUỐT (transparent) để dán chuẩn chỉnh lên mọi màu áo thun.
@@ -136,24 +152,37 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
 - Nếu có chữ hoặc kí tự đặc biệt, vui lòng vẽ/đồ uốn lượn sắc sảo mềm mại thành các thẻ <path> mượt mà, hoặc sử dụng thẻ <text> với font chữ hệ thống sang trọng hiện đại. Logo nét mảnh hoặc nét dày phải đồng bộ tuyệt đối không bị méo mó lồi lõm răng cưa.
 - Định dạng viewBox, width, height vừa vặn gọn gàng và ôm sát logo không tạo khoảng trắng dư thừa quá nhiều.
 - Trả về DUY NHẤT mã nguồn SVG thô bắt đầu bằng thẻ <svg> và kết thúc bằng thẻ </svg>. Không bọc mã này trong bất kỳ dấu block code markdown nào khác (như \`\`\`xml hay \`\`\`), không viết thêm bất cứ ghi chú, lời khuyên hay lời chào mừng nào.`
-          }
-        ]
       });
 
-      const text = response.text || '';
-      res.json({ svgText: text });
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.6-flash',
+        contents: parts,
+      });
 
+      let svgText = response.text || '';
+      svgText = svgText.trim();
+      if (svgText.startsWith('```')) {
+        svgText = svgText.replace(/^```(xml|svg)?/i, '').replace(/```$/i, '').trim();
+      }
+
+      res.json({ svgText });
     } catch (error: any) {
-      const errorStr = error?.message || typeof error === 'string' ? error : JSON.stringify(error) || '';
-      console.warn("Backend vectorization fallback initiated:", errorStr);
-      if (error?.message?.includes("API key not valid") || error?.status === "INVALID_ARGUMENT") {
+      console.error("Error vectorizing logo:", error);
+      const errMsg = error?.message || "";
+      if (errMsg.includes("API key not valid") || error?.status === "INVALID_ARGUMENT") {
         return res.status(400).json({ 
-          error: "Your Gemini API Key is invalid or missing. Please click the Settings (gear) icon in the top right, go to Secrets, and update your GEMINI_API_KEY with a valid key." 
+          error: "API Key Gemini không hợp lệ. Vui lòng kiểm tra lại GEMINI_API_KEY trong Cài đặt (Settings > Secrets)." 
         });
       }
-      res.status(400).json({ error: errorStr || "Internal server error" });
+      if (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("429") || errMsg.includes("quota")) {
+        return res.status(429).json({
+          error: "Đã hết hạn ngạch yêu cầu (Quota limit). Vui lòng thử lại sau giây lát."
+        });
+      }
+      res.status(500).json({ error: errMsg || "Lỗi xử lý chuyển đổi vector trên server." });
     }
   });
+
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {

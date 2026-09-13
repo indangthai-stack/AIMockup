@@ -1,5 +1,4 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { GoogleGenAI } from '@google/genai';
 import { Upload, Wand2, Image as ImageIcon, Download, Loader2, X, RefreshCw, Plus, Save, FolderOpen, Trash2, SlidersHorizontal, Sparkles, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Rnd } from 'react-rnd';
@@ -27,8 +26,6 @@ interface SavedDesign {
 }
 
 const PRESETS = [
-  { label: 'Trắng Sọc Đỏ (To & Nhỏ)', main: '#ffffff', collar: '#ffffff', trim: '#ffffff', trimStyle: 'Double Stripes (Thick & Thin)', secondary: '#ef4444', third: '#ef4444' },
-  { label: 'Trắng Sọc Xanh Đen (Polo)', main: '#ffffff', collar: '#ffffff', trim: '#ffffff', trimStyle: 'Double Stripes (Thick & Thin)', secondary: '#1d4ed8', third: '#18181b' },
   { label: 'Trắng Sọc Xanh Dương', main: '#ffffff', collar: '#ffffff', trim: '#ffffff', trimStyle: 'Double Stripes', secondary: '#1d4ed8', third: '#1d4ed8' },
   { label: 'Trắng Sọc Xanh Đỏ', main: '#ffffff', collar: '#ffffff', trim: '#ffffff', trimStyle: 'Double Stripes', secondary: '#0f172a', third: '#ef4444' },
   { label: 'Trắng tinh', main: '#ffffff', collar: '#ffffff', trim: '#ffffff', trimStyle: 'Solid' },
@@ -253,67 +250,22 @@ export default function App() {
       const cleanBase64 = base64Data.split(',')[1];
       const mimeType = base64Data.split(';')[0].split(':')[1];
 
-      let svgText = '';
+      // Call backend server API route
+      const res = await fetch('/api/vectorize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image: { data: cleanBase64, mimeType },
+          prompt: promptSVG,
+        }),
+      });
 
-      try {
-        // Call server-side /api/vectorize
-        const serverRes = await fetch('/api/vectorize', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            image: {
-              data: cleanBase64,
-              mimeType: mimeType,
-            },
-            promptSVG: promptSVG,
-          }),
-        });
-
-        if (!serverRes.ok) {
-          const errorData = await serverRes.json();
-          throw new Error(errorData.error || 'Lỗi khi kết nối với server.');
-        }
-
-        const data = await serverRes.json();
-        svgText = data.svgText || '';
-      } catch (serverError: any) {
-        console.warn("Lỗi server-side vectorize, tự động chuyển sang chế độ Client-Side Fallback:", serverError);
-        
-        // Use client-side direct SDK with dummy key so AI Studio proxy intercepts it
-        const apiKey = "AIzaSyDummyKeyForStudioProxyFallBack";
-        const ai = new GoogleGenAI({ apiKey });
-        
-        const response = await ai.models.generateContent({
-          model: 'gemini-3.5-flash',
-          contents: [
-            {
-              inlineData: {
-                data: cleanBase64,
-                mimeType: mimeType,
-              },
-            },
-            {
-              text: `Bạn là một chuyên gia đồ họa số hóa, thiết kế và đồ lại vector (Pro Logo Vectorizer & Calligrapher & Artist).
-Hãy phân tích hình của logo hoặc nét bút vẽ/chữ viết thô khách hàng dán lên, trích xuất nét vẽ và chữ viết trong ảnh một cách thông minh nhất.
-Dựa trên hình ảnh thô hoặc chữ viết đó kết hợp với yêu cầu mô tả ý tưởng của nhà thiết kế, hãy phục dựng, cải tiến và thiết kế mới hoàn toàn thành một mã nguồn SVG vô cùng nghệ thuật, sắc nét, tối giản, cân đối và hoàn mỹ dán được ngay lên áo.
-
-Mô tả yêu cầu và ý tưởng thiết kế đặc thù từ nhà thiết kế: "${promptSVG || "Vẽ lại logo này dạng SVG vector màu bóng mịn mượt dán lên áo thun có độ phẳng đẹp"}"
-
-Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
-- KHÔNG bao gồm các thẻ hiển thị nền (background rect / circle) ngoài cùng làm bít màu nền áo. Nền gốc bắt buộc phải TRONG SUỐT (transparent) để dán chuẩn chỉnh lên mọi màu áo thun.
-- Sử dụng các hình vẽ vector thuần túy như <path>, <g>, <text>, <circle>, <rect>, <polygon>, <ellipse>, <defs>, <linearGradient>. Tuyệt đối KHÔNG được dùng thẻ <image> để nhúng ảnh pixels vào.
-- Nếu có chữ hoặc kí tự đặc biệt, vui lòng vẽ/đồ uốn lượn sắc sảo mềm mại thành các thẻ <path> mượt mà, hoặc sử dụng thẻ <text> với font chữ hệ thống sang trọng hiện đại. Logo nét mảnh hoặc nét dày phải đồng bộ tuyệt đối không bị méo mó lồi lõm răng cưa.
-- Định dạng viewBox, width, height vừa vặn gọn gàng và ôm sát logo không tạo khoảng trắng dư thừa quá nhiều.
-- Trả về DUY NHẤT mã nguồn SVG thô bắt đầu bằng thẻ <svg> và kết thúc bằng thẻ </svg>. Không bọc mã này trong bất kỳ dấu block code markdown nào khác (như \`\`\`xml hay \`\`\`), không viết thêm bất cứ ghi chú, lời khuyên hay lời chào mừng nào.`
-            }
-          ]
-        });
-        
-        svgText = response.text || '';
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Không thể đồ lại vector.");
       }
 
+      let svgText = data.svgText || '';
       svgText = svgText.trim();
       
       // Secondary filter in case markdown block is generated
@@ -683,13 +635,7 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
           if (trimStyle === 'Solid') {
               colorAndTrimInstruction += `The collar and sleeve cuffs are completely solid ${collarColorP} without any stripes. `;
           } else {
-               let tippingDesc = `a very fine, elegant ${trimStyle} tipping effect`;
-              if (trimStyle === 'Double Stripes (Thick & Thin)') {
-                  tippingDesc = "an extremely distinct asymmetrical double stripe tipping: the outer stripe is a WIDE, BOLD, THICK BAND, while the inner stripe is a SUPER-FINE, HAIRLINE THIN LINE";
-              } else if (trimStyle === 'Double Stripes (Thin & Thick)') {
-                  tippingDesc = "an extremely distinct asymmetrical double stripe tipping: the outer stripe is a SUPER-FINE, HAIRLINE THIN LINE, while the inner stripe is a WIDE, BOLD, THICK BAND";
-              }
-              colorAndTrimInstruction += `CRITICAL FEATURE: The main base color of the collar and sleeve cuffs is ${collarColorP}. Right at the absolute extreme outer edge of the collar and perfectly symmetrical sleeve cuffs, there is ${tippingDesc}. `;
+              colorAndTrimInstruction += `CRITICAL FEATURE: The main base color of the collar and sleeve cuffs is ${collarColorP}. Right at the absolute extreme outer edge of the collar and perfectly symmetrical sleeve cuffs, there is a very fine, elegant ${trimStyle} tipping effect. `;
               
               if (trimStyle === 'Single Stripe') {
                  colorAndTrimInstruction += `This tipping consists of exactly one very thin ${getStrongColorPrompt(stripeColor1)} line right on the extreme hem edge. `;
@@ -699,11 +645,7 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
                  } else {
                     colorAndTrimInstruction += `This tipping consists of two perfectly parallel, very thin lines right on the extreme hem edge: the outermost line is ${getStrongColorPrompt(stripeColor1)}, and the thin line just inside it is ${getStrongColorPrompt(stripeColor2)}, separated by a tiny ${collarColorP} space. `;
                  }
-              } else if (trimStyle === 'Double Stripes (Thick & Thin)') {
-                  colorAndTrimInstruction += `This tipping consists of exactly TWO perfectly parallel, high-contrast lines right on the extreme hem edge: the outermost line (on the very outer edge) is a GIGANTIC, ULTRA-WIDE, BOLD, THICK solid band (thickness of about 6mm, representing a heavy visual block) colored ${getStrongColorPrompt(stripeColor1)}, and the second inner line running parallel just inside it is a MICRO-THIN, SUPER-FINE, HAIRLINE stripe (thickness of only 1mm, extremely narrow) colored ${getStrongColorPrompt(stripeColor2)}, separated by a tiny ${collarColorP} spacer gap. There is an extremely dramatic contrast in thickness: one huge fat outermost stripe and one ultra-thin fine innermost stripe. `;
-               } else if (trimStyle === 'Double Stripes (Thin & Thick)') {
-                  colorAndTrimInstruction += `This tipping consists of exactly TWO perfectly parallel, high-contrast lines right on the extreme hem edge: the outermost line (on the very outer edge) is a MICRO-THIN, SUPER-FINE, HAIRLINE stripe (thickness of only 1mm, extremely narrow) colored ${getStrongColorPrompt(stripeColor1)}, and the second inner line running parallel just inside it is a GIGANTIC, ULTRA-WIDE, BOLD, THICK solid band (thickness of about 6mm, representing a heavy visual block) colored ${getStrongColorPrompt(stripeColor2)}, separated by a tiny ${collarColorP} spacer gap. There is an extremely dramatic contrast in thickness: one ultra-thin fine outermost stripe and one huge fat innermost stripe. `;
-               } else if (trimStyle === 'Triple Stripes') {
+              } else if (trimStyle === 'Triple Stripes') {
                   colorAndTrimInstruction += `This tipping consists of THREE perfectly parallel very thin lines right on the hem edge colored ${getStrongColorPrompt(stripeColor1)}, ${getStrongColorPrompt(stripeColor2)}, and ${getStrongColorPrompt(stripeColor3)}. `;
               }
 
@@ -761,105 +703,36 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
         ? `Edit the first image. ${angleInstruction} Change the shirt to a ${shirtType}. ${editDisplayInstruction} ${colorAndTrimInstruction} ${slitInstruction} ${fitInstruction} ${blankInstruction} ${referenceInstruction} ${faceInstruction} User's Additional Prompts: "${additionalPrompt}" Set against a clean, crisp medium-dark slate or dark gray background to provide excellent contrast for the shirt colors.`
         : `${basePrompt} ${angleInstruction} ${colorAndTrimInstruction} ${slitInstruction} ${fitInstruction} ${blankInstruction} ${referenceInstruction} ${faceInstruction} User's Additional Prompts: "${additionalPrompt}" Set against a clean, crisp medium-dark slate or dark gray studio background with professional bright lighting to perfectly capture the pure fabric colors while providing excellent contrast.`;
 
-      const bodyPayload: any = {
-        prompt: promptText,
-        aspectRatio: aspectRatio,
-      };
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptText,
+          image: (image && mimeType) ? {
+            data: image.split(',')[1],
+            mimeType: mimeType,
+          } : null,
+          modelImage: (modelImage && modelMimeType) ? {
+            data: modelImage.split(',')[1],
+            mimeType: modelMimeType,
+          } : null,
+          aspectRatio: aspectRatio,
+        }),
+      });
 
-      if (image && mimeType) {
-        bodyPayload.image = {
-          data: image.split(',')[1],
-          mimeType: mimeType,
-        };
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Tạo ảnh thất bại');
       }
 
-      if (modelImage && modelMimeType) {
-        bodyPayload.modelImage = {
-          data: modelImage.split(',')[1],
-          mimeType: modelMimeType,
-        };
-      }
-
-      let newImageUrl = null;
-
-      try {
-        const serverRes = await fetch('/api/generate', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(bodyPayload),
-        });
-
-        if (!serverRes.ok) {
-          const errorData = await serverRes.json();
-          throw new Error(errorData.error || 'Lỗi khi kết nối với server.');
-        }
-
-        const data = await serverRes.json();
-        newImageUrl = data.imageUrl;
-      } catch (serverError: any) {
-        console.warn("Lỗi server-side generate, tự động chuyển sang chế độ Client-Side Fallback:", serverError);
-        
-        // Use client-side direct SDK with dummy key so AI Studio proxy intercepts it
-        const apiKey = "AIzaSyDummyKeyForStudioProxyFallBack";
-        const ai = new GoogleGenAI({ apiKey });
-
-        const parts: any[] = [{ text: promptText }];
-        
-        if (image && mimeType) {
-          const base64Data = image.split(',')[1];
-          parts.unshift({
-            inlineData: {
-              data: base64Data,
-              mimeType: mimeType,
-            },
-          });
-        }
-
-        if (modelImage && modelMimeType) {
-          const base64ModelData = modelImage.split(',')[1];
-          parts.push({
-            inlineData: {
-              data: base64ModelData,
-              mimeType: modelMimeType,
-            },
-          });
-        }
-
-        const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash-image',
-          contents: { parts },
-          config: {
-            imageConfig: {
-              aspectRatio: aspectRatio as "1:1" | "3:4" | "4:3" | "9:16" | "16:9"
-            }
-          }
-        });
-
-        for (const part of response.candidates?.[0]?.content?.parts || []) {
-          if (part.inlineData) {
-            newImageUrl = `data:image/png;base64,${part.inlineData.data}`;
-            break;
-          }
-        }
-      }
-
-      if (newImageUrl) {
-        setGeneratedImage(newImageUrl);
+      if (data.imageUrl) {
+        setGeneratedImage(data.imageUrl);
       } else {
         throw new Error('Failed to generate image. No image data received.');
       }
     } catch (error: any) {
       console.error('Generation error:', error);
-      const errorMsg = error?.message || '';
-      if (errorMsg.includes('API Key') || errorMsg.includes('Settings') || errorMsg.includes('thanh toán') || errorMsg.includes('Billing')) {
-          alert(errorMsg);
-      } else if (errorMsg.toLowerCase().includes('429') || errorMsg.toLowerCase().includes('quota') || errorMsg.toLowerCase().includes('resource_exhausted')) {
-          alert('Bạn đã hết lượt tạo ảnh (vượt quá giới hạn của Gemini API). Vui lòng trở lại vào ngày mai khi API reset quota.');
-      } else {
-          alert(errorMsg || 'Đã có lỗi xảy ra trong quá trình tạo ảnh.');
-      }
+      alert(error.message || 'Đã có lỗi xảy ra trong quá trình tạo ảnh.');
     } finally {
       setIsGenerating(false);
     }
@@ -1411,9 +1284,7 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
                             >
                                 <option value="Solid">Trơn (Solid)</option>
                                 <option value="Single Stripe">1 Sọc (Single Stripe)</option>
-                                <option value="Double Stripes">2 Sọc đều (Double Stripes)</option>
-                                <option value="Double Stripes (Thick & Thin)">2 Sọc (Ngoài dày, Trong mỏng)</option>
-                                <option value="Double Stripes (Thin & Thick)">2 Sọc (Ngoài mỏng, Trong dày)</option>
+                                <option value="Double Stripes">2 Sọc (Double Stripes)</option>
                                 <option value="Contrasting Edge">Viền mép (Contrasting Edge)</option>
                             </select>
                         </div>
@@ -1425,7 +1296,7 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
                                 className="pt-1 flex flex-col gap-2 border-l-2 border-indigo-100 pl-4 mb-2"
                             >
                                 <ColorPicker label="Màu sọc 1 (Stripe 1)" value={stripeColor1} onChange={setStripeColor1} enabled={applySleeveColor} onToggleEnable={setApplySleeveColor} />
-                                {trimStyle.startsWith('Double Stripes') && (
+                                {trimStyle === 'Double Stripes' && (
                                     <ColorPicker label="Màu sọc 2 (Stripe 2)" value={stripeColor2} onChange={setStripeColor2} enabled={applySleeveColor} onToggleEnable={setApplySleeveColor} />
                                 )}
                             </motion.div>
@@ -1533,95 +1404,13 @@ Yêu cầu kỹ thuật cực kỳ nghiêm ngặt:
                                 Upload logo, hình ảnh thiết kế của bạn để dán lên mockup. Bạn có thể kéo thả và thay đổi kích thước bằng cách nhấp vào hình trên áo.
                             </p>
                             
-                            <div 
-                                onPaste={(e) => {
-                                    const items = e.clipboardData?.items;
-                                    if (!items) return;
-                                    for (let i = 0; i < items.length; i++) {
-                                        const item = items[i];
-                                        if (item.type.indexOf('image') !== -1) {
-                                            const file = item.getAsFile();
-                                            if (file) {
-                                                const reader = new FileReader();
-                                                reader.onloadend = () => {
-                                                    const pastedSrc = reader.result as string;
-                                                    setOverlays(prev => [
-                                                        ...prev,
-                                                        {
-                                                            id: Math.random().toString(36).substring(7),
-                                                            src: pastedSrc,
-                                                            x: 100,
-                                                            y: 100,
-                                                            width: 150,
-                                                            height: 150,
-                                                        }
-                                                    ]);
-                                                    showFeedback("Đã dán logo từ clipboard thành công! 🎨");
-                                                };
-                                                reader.readAsDataURL(file);
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }}
-                                onDragOver={(e) => {
-                                    e.preventDefault();
-                                    e.currentTarget.classList.add('border-indigo-500', 'bg-indigo-50/30');
-                                }}
-                                onDragLeave={(e) => {
-                                    e.currentTarget.classList.remove('border-indigo-500', 'bg-indigo-50/30');
-                                }}
-                                onDrop={(e) => {
-                                    e.preventDefault();
-                                    e.currentTarget.classList.remove('border-indigo-500', 'bg-indigo-50/30');
-                                    const files = e.dataTransfer.files;
-                                    if (files && files.length > 0) {
-                                        const file = files[0];
-                                        if (file.type.indexOf('image') !== -1) {
-                                            const reader = new FileReader();
-                                            reader.onloadend = () => {
-                                                setOverlays(prev => [
-                                                    ...prev,
-                                                    {
-                                                        id: Math.random().toString(36).substring(7),
-                                                        src: reader.result as string,
-                                                        x: 100,
-                                                        y: 100,
-                                                        width: 150,
-                                                        height: 150,
-                                                    }
-                                                ]);
-                                                showFeedback("Đã thả logo thành công! 🎨");
-                                            };
-                                            reader.readAsDataURL(file);
-                                        }
-                                    }
-                                }}
-                                tabIndex={0}
-                                className="w-full relative border-2 border-dashed border-zinc-300 hover:border-indigo-500 focus:border-indigo-500 bg-zinc-50/40 hover:bg-indigo-50/10 focus:bg-indigo-50/10 rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col items-center justify-center gap-2.5 outline-none focus:ring-4 focus:ring-indigo-500/10 group shadow-sm"
-                                title="Nhấp vào đây rồi ấn phím Ctrl + V để dán trực tiếp logo của khách!"
+                            <button
+                                onClick={() => overlayInputRef.current?.click()}
+                                className="w-full py-4 bg-white border-2 border-dashed border-zinc-300 rounded-xl text-sm font-medium text-zinc-700 hover:bg-zinc-50 hover:border-indigo-400 transition-colors flex items-center justify-center gap-2 shadow-sm"
                             >
-                                <div className="p-3 bg-white rounded-xl shadow-sm border border-zinc-100 group-hover:scale-110 transition-transform">
-                                    <Upload className="w-5 h-5 text-indigo-500" />
-                                </div>
-                                <div className="space-y-1">
-                                    <p className="text-xs font-semibold text-zinc-700">DÁN LOGO KHÁCH GỬI (Ctrl + V)</p>
-                                    <p className="text-[11px] text-zinc-500">Click chọn vùng này rồi ấn phím dán ảnh cực nhanh</p>
-                                </div>
-                                <div className="w-full flex items-center justify-center gap-1.5 mt-1">
-                                    <button
-                                        type="button"
-                                        onClick={(e) => {
-                                            e.stopPropagation(); // Prevent trigger paste focus outline sequence
-                                            overlayInputRef.current?.click();
-                                        }}
-                                        className="py-1.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
-                                    >
-                                        Tải file lên
-                                    </button>
-                                    <span className="text-[11px] text-zinc-400">hoặc kéo thả ảnh</span>
-                                </div>
-                            </div>
+                                <Plus className="w-5 h-5" />
+                                Thêm Logo / Hình dán
+                            </button>
                         </div>
 
                         {overlays.length > 0 && (
